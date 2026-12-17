@@ -1,0 +1,28 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# MNIST dataset
+data/
+
+# Trained model binaries
+model/
+models/
+
+# Simulation outputs
+*.vcd
+*.fst
+*.vvp
+*.o
+*.exe
+hello_sim
+
+# Archives
+day9.zip
+
+# Editor and OS files
+.vscode/
+.DS_Store
+Thumbs.db

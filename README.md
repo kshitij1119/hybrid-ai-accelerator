@@ -1,46 +1,49 @@
 # Hybrid GPU-TPU Inspired Programmable AI Hardware Accelerator
 
-A programmable neural-network inference accelerator built around a 4×4 weight-stationary systolic array, INT8 arithmetic, double-buffered operand storage, and fixed-point post-processing.
+A programmable AI inference accelerator built around a 4×4 weight-stationary systolic array, INT8 arithmetic, double-buffered operand storage, and fixed-point post-processing.
 
-The project progresses from a Python numerical reference model to RTL implementation, simulation, synthesis, and hardware-oriented performance evaluation.
+The project aims to develop and verify a hardware accelerator for neural-network inference, progressing from a Python reference model to RTL implementation, simulation, synthesis, and performance evaluation.
 
 ## Architecture
 
 - 4×4 weight-stationary systolic array (16 processing elements).
-- Signed INT8 activations and weights.
-- INT16 multiplication products and INT32 accumulation.
+- INT8 signed activations and weights.
+- INT16 multiplication products.
+- INT32 accumulation.
 - Separate activation and weight memory read ports.
 - Double-buffered activation and weight storage.
-- Active and shadow weight registers per PE.
+- Per-PE active and shadow weight registers.
 - INT32 bias support.
 - Ping-pong accumulator banks.
 - Four-lane post-processing.
 - Fixed-point requantization, rounding, saturation, and ReLU.
-- Controller FSM and performance-monitoring counters.
+- Controller FSM and performance monitoring counters.
 
-See [hardware specification](docs/hardware_specification.md) and [architecture](docs/architecture.md).
+See `docs/hardware_specification.md` and `docs/architecture.md`.
 
-## Initial Neural-Network Workload
+## Neural Network Workload
 
-The first workload is an MNIST multilayer perceptron:
+The initial inference workload is an MNIST multilayer perceptron:
 
 ```text
 Input:        784 features
 Hidden layer: 64 neurons + ReLU
-Output layer: 10 logits
+Output layer: 10 neurons
 ```
 
-The model is trained in PyTorch and quantized for integer inference.
+The FP32 model is trained using PyTorch and subsequently quantized to INT8.
+
+### Reference model results
 
 | Metric | Result |
 |---|---:|
-| FP32 test accuracy | 97.40% |
-| INT8 fixed-point test accuracy | 97.37% |
-| Activation / weight type | INT8 |
+| FP32 accuracy | 97.40% |
+| INT8 fixed-point accuracy | 97.37% |
+| Hidden activation type | INT8 |
 | Accumulator type | INT32 |
 | Weight storage reduction | 75% |
 
-The INT8 software reference uses integer accumulation and per-channel fixed-point requantization.
+The software reference uses integer accumulation and fixed-point requantization.
 
 ## Repository Structure
 
@@ -70,37 +73,43 @@ AI_Accelerator/
 └── README.md
 ```
 
-## Software Verification
+## Verification
 
-Generated reference vectors currently cover:
+The Python reference model generates expected hardware outputs.
 
-- MAC arithmetic.
-- 4×4 matrix multiplication.
-- Fixed-point requantization for both neural-network layers.
-- Ten MNIST test images, including quantized inputs, layer accumulators, and layer outputs.
+Current software verification includes:
 
-The ten-image MNIST vectors were compared element-by-element against the Day 11 fixed-point reference implementation. All six comparisons passed with zero mismatches (9,230 values total, including labels).
+- MAC arithmetic test vectors.
+- 4×4 matrix multiplication reference vectors.
+- Fixed-point requantization test vectors.
+- MNIST input quantization.
+- Layer 1 and Layer 2 accumulator references.
+- Layer-level INT8 output references.
 
-This establishes software-level numerical equivalence for those test cases. It does not establish RTL correctness, cycle-level timing, or systolic-array protocol correctness; those remain to be verified.
+The ten-image MNIST test-vector validation completed with zero mismatches against the Day 11 reference implementation.
 
-See [test-vector documentation](docs/test_vectors.md).
+This establishes software-level numerical equivalence. RTL and cycle-level verification remain future implementation tasks.
 
 ## Development Environment
 
 - Windows
-- Python, NumPy, PyTorch
+- Python
+- NumPy
+- PyTorch
 - AMD Vivado
 - Yosys
 - Verilator
-- Icarus Verilog
 - GTKWave
+- Icarus Verilog
 
-## Current Status
+## Project Status
 
-**Current stage:** Software reference model and test-vector generation.
+Current stage: Software reference model and test-vector generation.
 
-**Next stage:** RTL development, beginning with the MAC processing element and progressing toward the 4×4 systolic array.
+The next implementation stage is RTL development, beginning with the MAC processing element and progressing toward the 4×4 systolic array.
 
 ## Scope
 
-The design is inspired by selected GPU and TPU architectural concepts. It is not a complete GPU or TPU implementation. The focus is a programmable neural-network inference datapath using a systolic array, local operand storage, fixed-point arithmetic, and hardware-oriented verification.
+This project is inspired by GPU and TPU architectural concepts. It does not claim to implement a complete GPU or TPU.
+
+The implementation focuses on programmable neural-network inference using a systolic array, local operand storage, fixed-point arithmetic, and hardware-oriented verification.
