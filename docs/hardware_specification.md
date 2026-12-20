@@ -1,419 +1,582 @@
-# Hardware Specification
-## Hybrid GPU–TPU-Inspired Programmable AI Hardware Accelerator
+# Hybrid GPU--TPU-Inspired Programmable AI Hardware Accelerator
 
-**Document status:** Phase 1 baseline specification  
-**Roadmap:** 10 weeks / 60 days  
-**Initial target:** FPGA prototype, followed by a SKY130 ASIC-flow experiment  
-**Primary workload:** INT8 inference for a small MNIST multilayer perceptron
+## Hardware Specification --- Phase 1
 
----
+**Status:** Phase 1 architecture baseline\
+**Version:** 1.1\
+**Target workload:** INT8 inference for an MNIST multilayer perceptron
+(MLP)\
+**Primary compute block:** 4×4 weight-stationary systolic array\
+**Secondary compute block:** Four-lane SIMD post-processing unit
+
+------------------------------------------------------------------------
 
 ## 1. Project objective
 
-Design, implement, verify, and evaluate a small programmable AI hardware accelerator that combines:
+Design, implement, verify, and evaluate a programmable AI inference
+accelerator that combines:
+
+-   A TPU-inspired 4×4 systolic array for matrix multiplication.
+-   A GPU-inspired four-lane SIMD unit for vector post-processing.
+-   Local activation, weight, bias, and accumulator storage.
+-   Independent activation and weight memory read ports.
+-   Double-buffered operand storage and per-PE shadow weight registers.
+-   A controller that manages tiled matrix operations and data movement.
+
+The initial demonstration workload is an MNIST MLP with dimensions:
+
+\[ 784 `\rightarrow 64`{=tex} `\rightarrow 10`{=tex} \]
+
+This is a **GPU/TPU-inspired educational accelerator**, not an
+implementation of a commercial NVIDIA GPU or Google TPU.
+
+## 2. Scope and design principles
+
+### 2.1 Phase 1 scope
+
+Phase 1 includes:
+
+-   INT8 signed activations and weights.
+-   INT32 accumulation.
+-   4×4 weight-stationary systolic array.
+-   Four-lane SIMD post-processing.
+-   ReLU and fixed-point requantization.
+-   Bias addition.
+-   Tiled matrix multiplication.
+-   Independent 32-bit activation and weight read ports.
+-   Activation and weight ping-pong buffers.
+-   Active and shadow weight registers in every PE.
+-   Two-bank INT32 accumulator storage.
+-   Simple host register interface and performance counters.
+-   RTL simulation, verification, synthesis, and FPGA prototyping where
+    feasible.
+
+### 2.2 Deferred features
+
+The following are outside the initial Phase 1 scope:
+
+-   Transformer attention and KV-cache support.
+-   INT4 arithmetic.
+-   GELU/SiLU and advanced activation functions.
+-   Structured sparsity support beyond the planned zero-gating
+    experiment.
+-   Full GPU SIMT execution.
+-   Full RISC-V/ARM processor integration.
+-   Full AXI DMA subsystem.
+-   ONNX compiler or general-purpose neural-network compiler.
+-   8×8 or larger systolic arrays.
+-   A complete programmable GPU architecture.
+
+## 3. Top-level architecture
+
+The logical data path is:
+
+``` text
+                         HOST
+                          |
+                +---------------------+
+                | Register Interface  |
+                | + PMU Counters      |
+                +----------+----------+
+                           |
+                    +------v------+
+                    | Controller  |
+                    | FSM         |
+                    +------+------+
+                           |
+        +------------------+-------------------+
+        |                                      |
+        |                                      |
+  Activation read port                  Weight read port
+       32 bits                               32 bits
+        |                                      |
+  +-----v---------+                      +-----v---------+
+  | Activation    |                      | Weight        |
+  | Buffer        |                      | Buffer        |
+  | 2 x 16 bytes  |                      | 2 x 16 bytes  |
+  +-----+---------+                      +-----+---------+
+        |                                      |
+  +-----v---------+                      | Bias Buffer   |
+  | Row Skew      |                      | 16 bytes      |
+  +-----+---------+                      +---------------+
+        |                                      |
+        +------------------+-------------------+
+                           |
+                  +--------v---------+
+                  | 4 x 4 Systolic   |
+                  | Array            |
+                  | Weight-stationary|
+                  | Active + shadow  |
+                  | weight registers |
+                  +--------+---------+
+                           |
+                  INT32 partial sums
+                  with output metadata
+                           |
+                  +--------v---------+
+                  | Accumulator      |
+                  | Ping-pong banks  |
+                  | 2 x 64 bytes     |
+                  +--------+---------+
+                           |
+                  +--------v---------+
+                  | Post-processing  |
+                  | 4 SIMD lanes     |
+                  | Bias, requantize,|
+                  | saturate, ReLU   |
+                  +--------+---------+
+                           |
+                     Output write
+                           |
+                         MEMORY
+```
 
-- A TPU-inspired systolic array for matrix multiplication.
-- A GPU-inspired four-lane SIMD unit for vector and post-processing operations.
-- On-chip activation, weight, parameter, and accumulator storage.
-- An FSM-based controller.
-- Fixed-point INT8 inference with INT32 accumulation.
+This is a logical block diagram. Exact PE wiring, skew delays,
+output-coordinate timing, and cycle-level control are defined and
+verified during RTL development.
+
+## 4. Compute architecture
+
+### 4.1 Systolic array
+
+-   Dimensions: 4 rows × 4 columns.
+-   Number of processing elements (PEs): 16.
+-   Dataflow: weight-stationary.
+-   Operand precision: signed INT8.
+-   Product precision: signed INT16.
+-   Accumulation precision: signed INT32.
+-   Each PE performs multiply-accumulate (MAC) operations.
 
-The design is an educational/research prototype inspired by accelerator architectures. It is **not** a literal implementation of a commercial GPU or TPU.
+The basic operation is:
 
-The Phase 1 priority is a working, bit-exact, verified 4×4 accelerator. Advanced features are deferred until the baseline is complete.
+\[ ACC\_{`\text{next}`{=tex}} = ACC\_{`\text{current}`{=tex}} + A
+`\times `{=tex}W \]
 
----
+The theoretical peak is 16 MAC operations per cycle when all 16 PEs are
+active and supplied with valid operands. This is a peak-rate
+calculation, not a guarantee of sustained throughput.
 
-## 2. Phase 1 architecture at a glance
+### 4.2 Weight-stationary operation
 
-| Block | Phase 1 specification |
-|---|---|
-| Matrix engine | 4×4 weight-stationary systolic array |
-| Processing elements | 16 |
-| Activation format | Signed INT8 |
-| Weight format | Signed INT8 |
-| Product format | Signed INT16 |
-| Accumulation format | Signed INT32 |
-| SIMD unit | Four lanes |
-| Initial SIMD operations | ReLU and vector addition (VADD) |
-| Additional basic operations | VSUB and VMUL, if schedule and verification permit |
-| Activation storage | 4 KiB total, two 2 KiB banks |
-| Weight storage | 4 KiB total, two 2 KiB banks |
-| Accumulator storage | 128 bytes total, two 64-byte banks |
-| Parameters | Small bias/scale register file |
-| Dataflow | Weight-stationary |
-| Input alignment | Diagonal input skew at the west edge of the array |
-| Post-processing | Bias addition, fixed-point requantization, rounding, zero-point adjustment, INT8 saturation, optional ReLU |
-| Control | FSM-based command/register controller |
-| Initial interface | Simple internal register interface |
-| Verification | Python golden model, Icarus Verilog, cocotb; Verilator lint |
-| Synthesis | Yosys |
-| FPGA target | Nexys A7, subject to board/resource availability |
-| ASIC experiment | SKY130 flow, subject to a compatible tool environment |
+Each PE retains its active weight locally while activation values are
+streamed through the array. This allows weight reuse and reduces
+repeated weight transfers.
 
-**Capacity convention:** 4 KiB activation and weight capacities are total capacities per buffer, divided into two 2 KiB banks each. The accumulator capacity is 128 bytes total, divided into two 64-byte banks. Capacities should be Verilog parameters, with these values as defaults.
+The architecture includes two levels of weight staging:
 
----
+1.  **Memory-side weight buffer:** Two 16-byte banks. One bank can
+    supply the array while the other receives the next weight tile.
+2.  **Per-PE active and shadow weight registers:** Each PE has an active
+    weight register used by the current computation and a shadow
+    register for staging the next weight.
 
-## 3. Systolic matrix engine
+The controller may exchange active and shadow weights only when the old
+active weights are no longer required by in-flight operations. The exact
+safe-swap condition must be verified in the cycle schedule and RTL.
 
-### 3.1 Array configuration
+The memory-side double buffer and PE shadow registers serve different
+staging points. Both are retained in the Phase 1 baseline; their
+bandwidth benefit and implementation cost will be measured.
 
-- Array dimensions: 4 rows × 4 columns.
-- Total processing elements: 16.
-- Each PE performs an INT8 × INT8 multiply and accumulates the product into a signed INT32 partial sum.
-- The initial dataflow is weight-stationary.
-- Input activation values are skewed diagonally at the west edge so operands reach the appropriate PEs on the required cycles.
-- Partial sums are accumulated within the PE datapath and transferred to the accumulator storage when required by the tile schedule.
+### 4.3 Activation skew
 
-The array's theoretical peak is **16 MAC operations per cycle**, assuming all PEs are active and supplied with valid operands without stalls. This is a theoretical ceiling, not a measured throughput result.
+Activation values are delayed as required so that operands arrive at the
+intended PEs in the correct cycles. The exact row-skew schedule and PE
+mapping are established during the input-skew implementation and
+verified against a software golden model.
 
-At an illustrative 50 MHz clock:
+## 5. Memory system and buffers
 
-- 16 MAC/cycle × 50 million cycles/second = 800 million MAC/s.
-- If one MAC is counted as one multiplication plus one addition, this is 1.6 GOPS peak.
+### 5.1 Independent read ports
 
-The 50 MHz value is an initial FPGA design target for planning and measurement, not a guaranteed achieved clock frequency.
+The design uses two independent memory read ports:
+
+  Port                       Width Intended consumer
+  ---------------------- --------- -------------------
+  Activation read port     32 bits Activation buffer
+  Weight read port         32 bits Weight buffer
 
-### 3.2 Processing element (PE)
+Each port transfers one 32-bit word per cycle when continuously granted:
 
-A PE is expected to contain:
+\[ 32`\text{ bits}`{=tex} = 4`\text{ bytes}`{=tex} \]
 
-- A signed 8-bit weight register.
-- Activation input and forwarding path.
-- Signed multiplication logic.
-- A signed 32-bit accumulator.
-- Enable/clear or initialization control as required by the chosen schedule.
-- Valid/control handling needed to prevent accumulation on invalid cycles.
+The ports are independent so activation and weight transfers can occur
+simultaneously without contending for one shared read port.
+
+The nominal transfer time for a 16-byte tile on one port is:
 
-Conceptual operation:
+\[ 16`\text{ bytes}`{=tex} / 4`\text{ bytes per cycle}`{=tex} =
+4`\text{ cycles}`{=tex} \]
 
-\[
-ACC_{next} = ACC + (Activation \times Weight)
-\]
+This is a bandwidth calculation under continuous, stall-free service.
+Actual schedules must account for memory latency, arbitration, and any
+additional transfers. The controller must tolerate stalls; a four-cycle
+pass interval is a target schedule to validate, not an unconditional
+guarantee.
 
-The signed 8-bit product fits in a signed 16-bit result. The product must be sign-extended before addition to the signed 32-bit accumulator.
+The output write path is shown separately as a logical path. Its exact
+protocol, width, and arbitration are to be specified when the external
+memory interface is implemented.
 
-The exact PE ports, pipeline boundaries, reset behavior, and accumulator-clear protocol will be specified during the RTL design stage.
+### 5.2 Activation buffer
 
-### 3.3 Weight-stationary dataflow
+-   Organization: two banks, 16 bytes per bank.
+-   Total capacity: 32 bytes.
+-   Element type: signed INT8.
+-   Each bank holds one 4×4 activation tile (16 INT8 values).
+-   Intended use: one bank supplies the current tile while the other can
+    receive the next tile.
+-   The controller swaps banks at a safe pass boundary.
 
-Weights are loaded into PE-local registers and held there while activation values move through the array. Partial sums are accumulated as the required operand pairs meet.
+### 5.3 Weight buffer
 
-The detailed cycle schedule, skew registers, valid propagation, and output-drain behavior must be documented and verified before the 4×4 array is considered complete.
+-   Organization: two banks, 16 bytes per bank.
+-   Total capacity: 32 bytes.
+-   Element type: signed INT8.
+-   Each bank holds one 4×4 weight tile (16 INT8 values).
+-   Intended use: one bank supplies/stages the current weight tile while
+    the other can receive the next tile.
+-   The controller swaps banks only when the destination and source
+    banks are safe to reuse.
 
-### 3.4 Tiling
+### 5.4 Per-PE weight registers
 
-The array computes 4×4 output tiles. Larger matrix dimensions are handled by tiling across M, N, and K dimensions.
+Each of the 16 PEs contains:
 
-For a reduction dimension K larger than four, partial results must be preserved and accumulated across successive K tiles. The accumulator buffer is responsible for retaining tile-level partial/final results as directed by the controller; PE-local accumulators alone are not sufficient to retain an entire larger output matrix across all tile operations.
+-   One active signed INT8 weight register.
+-   One shadow signed INT8 weight register.
 
----
+Total storage:
 
-## 4. Memory subsystem
+\[ 16 `\times 2`{=tex} `\times 8`{=tex} = 256`\text{ bits}`{=tex} \]
 
-### 4.1 Activation buffer
+The shadow register stages a replacement weight without overwriting the
+active weight currently needed by the array. The active/shadow swap must
+be coordinated with the lifetime of in-flight activations and results.
 
-- Default total capacity: 4 KiB.
-- Organization: two 2 KiB banks.
-- Data width: signed INT8.
-- Supplies activation tiles to the matrix engine.
-- The two banks are intended to support ping-pong operation.
+### 5.5 Bias buffer
 
-### 4.2 Weight buffer
+-   Capacity: 16 bytes.
+-   Element type: INT32.
+-   Holds four bias values.
+-   Bias values are supplied through the weight-side memory path unless
+    the implemented interface defines another source.
+-   Bias values are associated with the output channels currently being
+    post-processed.
 
-- Default total capacity: 4 KiB.
-- Organization: two 2 KiB banks.
-- Data width: signed INT8.
-- Supplies weight tiles to the matrix engine.
-- The two banks are intended to support ping-pong operation.
+### 5.6 Accumulator ping-pong buffer
 
-### 4.3 Double-buffering behavior
+-   Two banks.
+-   Each bank: 64 bytes.
+-   Element type: signed INT32.
+-   Each bank stores sixteen INT32 values, corresponding to one 4×4
+    output tile.
+-   Total capacity: 128 bytes.
 
-The architecture reserves two banks for activations and two banks for weights. The intended operating pattern is:
+The accumulator banks support overlap between computation and
+post-processing:
 
-- One bank supplies the current computation.
-- The other bank can be filled with data for a subsequent computation.
-- Bank roles switch when the controller confirms that the relevant transfer and compute operations are complete.
+-   One bank accumulates the current output tile.
+-   The other bank can be drained by the post-processing unit after its
+    tile is complete.
+-   The controller swaps bank roles only when ownership and in-flight
+    results are accounted for.
 
-The initial design must first establish correct single-tile operation. Actual load/compute overlap and bank-switching logic remain a later optimization milestone (planned for Day 46). Do not claim overlap until it is implemented and verified.
+Each result travelling from the systolic array to the accumulator must
+carry sufficient metadata, including:
 
-### 4.4 Accumulator buffer
+-   Destination output row and column (or equivalent bank index).
+-   Accumulator bank tag.
+-   First-partial-sum / overwrite indication versus subsequent
+    accumulation indication.
+-   Valid indication.
 
-- Default total capacity: 128 bytes.
-- Organization: two 64-byte banks.
-- Data width: signed INT32.
-- Each 64-byte bank holds sixteen 32-bit values, equivalent to one 4×4 output tile.
-- Supports preservation of partial sums across K tiles and transfer of completed results to post-processing.
-- Ping-pong use is planned so one bank can hold or receive matrix results while the other is read for post-processing, subject to the controller schedule.
+A global bank-select signal alone is insufficient if outputs from two
+tiles can be in flight during a bank transition. The bank tag must
+travel with each result and be used at the accumulator write stage.
 
-The precise read/write ports and arbitration must be defined during the memory RTL stage.
+For each output element:
 
-### 4.5 Parameter storage
+-   First K-slice partial sum: overwrite/initialize that accumulator
+    entry.
+-   Subsequent K-slice partial sums: add to the existing INT32 value.
+-   After the final K slice: mark the output tile ready for
+    post-processing.
 
-A small register file stores per-layer or per-channel parameters needed by post-processing, including bias and fixed-point requantization parameters. The exact capacity and register map will be frozen when the quantization model is defined on Days 10–11.
+A bank must not be reused until its previous contents have been safely
+drained or otherwise retired. Per-element first-write control prevents
+stale values from a previous use from contaminating a new accumulation.
 
----
+## 6. Matrix operation and tiling
 
-## 5. Four-lane SIMD unit
+The accelerator computes:
 
-### 5.1 Configuration
+\[ C\_{M`\times `{=tex}N} = A\_{M`\times `{=tex}K}
+`\times `{=tex}W\_{K`\times `{=tex}N} \]
 
-- Four parallel lanes.
-- Initial data elements: signed INT8.
-- Supports parallel element-wise operations.
-- Receives completed matrix results or intermediate values from the relevant storage path.
+The 4×4 array operates on 4×4 tiles. The controller manages three
+dimensions:
 
-### 5.2 Phase 1 operations
+-   M loop: output-row tiles.
+-   N loop: output-column tiles.
+-   K loop: reduction-dimension tiles.
 
-| Operation | Description | Scope |
-|---|---|---|
-| ReLU | Replace negative values with zero | Required |
-| VADD | Add corresponding vector elements | Required |
-| VSUB | Subtract corresponding vector elements | Basic extension, if schedule permits |
-| VMUL | Multiply corresponding vector elements | Basic extension, if schedule permits |
+For each output tile, the K dimension is processed in slices of four
+elements. Partial INT32 results from successive K slices are accumulated
+in the accumulator bank.
 
-Requantization is a separate fixed-point datapath/function in the post-processing pipeline; it may share arithmetic resources with the SIMD unit only if that sharing is explicitly designed and verified.
+For the first MLP layer:
 
-The first end-to-end MNIST inference path requires matrix multiplication, bias handling, requantization, and ReLU. VADD demonstrates an additional programmable vector operation.
+\[ 784 / 4 = 196 \]
 
-### 5.3 Deferred SIMD features
+Thus, each 4-wide output reduction requires 196 K slices when K=784 and
+no padding is needed.
 
-The following are not Phase 1 requirements:
+The final K slice may require masking or padding when a workload's K
+dimension is not divisible by four. The implementation must define how
+invalid lanes are prevented from contributing to the sum.
 
-- Horizontal maximum (VMAX).
-- Horizontal sum (VSUM).
-- GELU/SiLU piecewise-linear lookup tables.
-- A complete GPU-style SIMT execution model.
+## 7. Systolic output handling
 
----
+The current architecture expects up to four INT32 partial-sum values per
+cycle at the selected array output edge during the relevant output
+phase.
 
-## 6. Quantization and post-processing
+These values may correspond to different output coordinates because of
+the systolic skew and timing. They must not be assumed to be four
+consecutive values in one row.
 
-The matrix engine produces signed INT32 accumulated values. Before values are passed to the next INT8 layer, the post-processing path converts them to the required INT8 representation.
+The output mapping is defined by the PE schedule. Each emitted value is
+routed using its associated output coordinates and bank tag.
 
-The intended sequence is:
+The expected output width and timing are architectural targets to verify
+against the implemented PE mapping. The exact cycle-by-cycle schedule is
+not considered proven until simulation confirms it.
 
-1. Add bias in the accumulator domain.
-2. Multiply by a fixed-point requantization multiplier (per-channel parameters may be used).
-3. Apply the specified rounding rule.
-4. Apply an arithmetic right shift.
-5. Add the output zero-point, if the selected quantization scheme uses one.
-6. Saturate to the signed INT8 range, −128 through +127.
-7. Apply ReLU when enabled.
+## 8. Post-processing and quantization
 
-The high-level operation is:
+The post-processing unit has four lanes to process four output values in
+parallel.
 
-\[
-q = RoundShift(accumulator \times multiplier, shift) + zero\_point
-\]
+For each INT32 accumulator result, the logical processing sequence is:
 
-\[
-output = Clamp(q, -128, 127)
-\]
+1.  Add INT32 bias, when enabled.
+2.  Apply fixed-point requantization using the configured multiplier and
+    shift.
+3.  Apply the specified rounding rule.
+4.  Add the output zero-point, if the quantization scheme uses one.
+5.  Apply ReLU when enabled.
+6.  Saturate to the signed INT8 range.
 
-This is a high-level description. The exact multiplier representation, intermediate width, rounding convention, shift range, bias format, and order of operations must be defined in the Python golden model on Days 10–11 and then matched exactly in RTL.
+Signed INT8 range:
 
-Do not use floating-point arithmetic in the hardware requantization path unless the architecture is explicitly changed. The intended implementation is fixed-point integer arithmetic.
+\[ -128 `\leq `{=tex}x `\leq 127`{=tex} \]
 
----
+The exact fixed-point multiplier representation, rounding rule, shift
+convention, zero-point handling, and overflow behavior must be specified
+consistently in the software golden model and RTL. They must not be left
+to implementation-dependent defaults.
 
-## 7. Controller and programming model
+The post-processing unit writes the resulting INT8 outputs to the output
+memory path. The SIMD unit may also support basic vector operations such
+as VADD; additional operations are optional and must not delay the core
+inference path.
 
-### 7.1 Phase 1 controller
+## 9. Controller and host interface
 
-Use an FSM-based controller and a simple internal register/command interface. The first version does not require a complete instruction-set architecture.
+### 9.1 Controller FSM
 
-The controller must coordinate:
+The controller coordinates:
 
-- Loading weights.
-- Loading activations.
-- Starting matrix computation.
-- Draining/storing results.
-- Running post-processing/SIMD operations.
-- Reporting completion and errors/status.
+-   Idle and command acceptance.
+-   Activation tile loading.
+-   Weight tile loading.
+-   PE shadow-weight staging and safe swapping.
+-   Activation bank selection and swapping.
+-   Row-skew and systolic-array execution.
+-   M, N, and K tile loops.
+-   Output-coordinate and bank-tag tracking.
+-   Accumulator first-write versus accumulate control.
+-   Accumulator bank ownership and safe swapping.
+-   Post-processing and output writes.
+-   Completion and error/status reporting.
 
-A useful initial command set is:
+The controller must support stalls from memory or downstream
+backpressure. It must not advance a dependent operation merely because a
+nominal cycle count has elapsed; it must use valid/ready or equivalent
+completion conditions.
 
-| Command | Purpose |
-|---|---|
-| LOAD_WEIGHT | Load a weight tile or region |
-| LOAD_ACT | Load an activation tile or region |
-| GEMM | Execute a matrix tile operation |
-| SIMD | Execute a supported vector operation |
-| STORE | Store or expose completed results |
-| DONE | Report completion |
+### 9.2 Host register interface
 
-These commands may initially be represented by control-register fields or a compact internal command encoding. The exact encoding is an implementation detail to be finalized during controller design.
+A simple register interface is used initially. It should provide, at
+minimum:
 
-### 7.2 Initial register interface
+-   Start control.
+-   Busy/done status.
+-   Input, weight, bias, and output base addresses or equivalent memory
+    descriptors.
+-   M, N, and K dimensions.
+-   Relevant quantization parameters.
+-   ReLU enable.
+-   Error/status flags.
 
-The initial control interface should expose the information needed to launch and monitor work, such as:
+A full AXI4-Lite register interface and AXI4-Stream/DMA data movement
+are not required for the initial functional prototype unless separately
+scheduled.
 
-- CONTROL: start and operation selection.
-- STATUS: busy, done, and error status.
-- INPUT_ADDR: activation-buffer location.
-- WEIGHT_ADDR: weight-buffer location.
-- OUTPUT_ADDR: output/accumulator location.
-- DIM_M, DIM_N, DIM_K: matrix dimensions.
+### 9.3 Performance monitoring unit (PMU)
 
-This is an internal prototype interface, not yet a complete AXI implementation.
+The PMU should count:
 
-### 7.3 Deferred interface features
+-   Total execution cycles.
+-   Active systolic-array cycles.
+-   Stall cycles.
+-   Number of MAC operations.
+-   Optionally, activation/weight load cycles and post-processing
+    cycles.
 
-Defer the following until after the Phase 1 datapath is working:
-
-- AXI4-Lite integration.
-- AXI4 DMA master.
-- Burst transfers.
-- RISC-V or ARM SoC integration.
-- 64-bit micro-ISA.
-- Instruction FIFO and dependency scoreboard.
-- Independent autonomous DMA, matrix, and SIMD engines.
-
----
-
-## 8. Performance and activity counters
-
-Add counters when the controller integration and verification environment are stable. The initial useful counters are:
-
-- Total execution cycles.
-- Systolic active cycles.
-- Stall cycles.
-- Completed MAC count.
-
-A zero-gated MAC counter may be added with the zero-gating feature.
-
-Counters must have clearly defined increment conditions and reset behavior. Use them to report measured execution behavior; do not infer array utilization or power savings from theoretical estimates alone.
-
----
-
-## 9. Zero-value operand gating
-
-Zero-value gating is a planned optimization, not a requirement for the first functional array.
-
-The proposed condition is:
-
-\[
-skip\_multiply = (activation = 0) \lor (weight = 0)
-\]
-
-When either operand is zero, the design may suppress unnecessary multiplier/accumulator activity while preserving correct output behavior.
-
-Implementation is planned for Day 47, after the baseline accelerator has been verified.
-
-Any power or switching-activity benefit must be measured using a defined baseline and the same input workload. Do not claim a fixed percentage reduction in advance.
-
----
+The counters will support utilization and throughput analysis.
 
 ## 10. Verification strategy
 
-The Python golden model is the functional reference for the hardware.
+Verification proceeds incrementally:
 
-Verification should proceed incrementally:
+1.  MAC unit against a Python reference.
+2.  PE behavior and active/shadow weight handling.
+3.  2×2 systolic array.
+4.  4×4 systolic array.
+5.  Input skew and output-coordinate mapping.
+6.  Partial-sum accumulation across K slices.
+7.  Buffer swapping and bank ownership.
+8.  Independent activation/weight port operation and stall behavior.
+9.  Post-processing bit-exact comparison.
+10. Full MLP layer and end-to-end inference comparison.
 
-1. MAC unit against Python reference vectors.
-2. PE behavior and accumulator control.
-3. 2×2 systolic array.
-4. 4×4 array, including skew and output timing.
-5. Buffers and tile movement.
-6. Controller and top-level integration.
-7. Bit-exact matrix results across random and directed tests.
-8. Full MNIST layer and MLP inference comparison.
+Required corner cases include:
 
-Required test categories include:
+-   Zero operands.
+-   Maximum and minimum signed INT8 values.
+-   Positive and negative accumulation.
+-   Accumulator overflow policy.
+-   Non-multiple-of-four dimensions.
+-   Back-to-back operations.
+-   Memory stalls and backpressure.
+-   Bank transitions with in-flight results.
+-   First-write behavior and stale-bank prevention.
+-   Weight swaps while prior operations are in flight.
 
-- Positive and negative operands.
-- Zero operands.
-- Maximum and minimum INT8 values.
-- Accumulator boundary/overflow behavior.
-- Reset and accumulator clear.
-- Back-to-back operations.
-- Matrix dimensions that require multiple tiles.
-- K-dimension accumulation across multiple tiles.
-- Buffer-bank switching once double buffering is implemented.
-- Requantization rounding and saturation corner cases.
+A Python/NumPy golden model will define the exact integer arithmetic and
+quantization behavior. RTL results must be compared against it.
 
-Use Icarus Verilog for simulation, cocotb for Python-driven verification, Verilator for linting, and Yosys for synthesis. The installed tool versions and Windows environment must be recorded in the project documentation.
+## 11. Performance metrics
 
----
+Theoretical peak compute rate:
 
-## 11. FPGA and ASIC implementation targets
+\[ `\text{Peak MAC/s}`{=tex} = 16 `\times `{=tex}f \]
 
-### 11.1 FPGA
+where (f) is the clock frequency in cycles per second, assuming one MAC
+per PE per cycle.
 
-- Initial target board: Digilent Nexys A7, subject to board availability and exact board variant.
-- Initial planning clock: 50 MHz.
-- Measure actual maximum clock frequency and timing slack.
-- Record LUT, flip-flop, BRAM, and DSP usage.
-- Do not assume multipliers map to DSP blocks; inspect synthesis and implementation reports.
+If reporting operations per second with one multiply and one addition
+counted as two operations:
 
-### 11.2 ASIC experiment
+\[ `\text{Peak OPS}`{=tex} = 2 `\times 16`{=tex} `\times `{=tex}f \]
 
-- Target platform: SKY130.
-- Tool flow: OpenLane/OpenROAD-compatible flow, depending on the environment that can be supported.
-- Record synthesis cell counts, area, timing, utilization, and available power estimates.
-- Clearly distinguish synthesis results from placed-and-routed physical results.
-- FPGA and ASIC metrics are different and must not be presented as directly interchangeable.
+Reports must state whether they use MAC/s or operations/s.
 
-The ASIC flow is a later milestone. The Windows-native RTL workflow remains the priority while a compatible physical-design environment is established.
+Measured performance must include actual cycle counts, stalls, and
+utilization. Theoretical peak must not be presented as measured
+throughput.
 
----
+## 12. FPGA and ASIC evaluation
 
-## 12. Phase 1 exclusions and Phase 2 extensions
+### FPGA
 
-The following are deliberately excluded from the initial Phase 1 completion criteria:
+The intended FPGA prototype is a Xilinx Artix-7 board such as the Nexys
+A7, subject to board availability and implementation constraints.
 
-- INT4 weight support (W4A8).
-- Structured 2:4 sparsity.
-- GELU/SiLU lookup-table implementation.
-- VMAX and VSUM reductions.
-- Full 64-bit micro-ISA.
-- Instruction FIFO and hardware scoreboard.
-- AXI4 DMA master and burst engine.
-- RISC-V/ARM integration.
-- ONNX compiler.
-- Parameterizable 8×8 and 16×16 arrays.
+Report relevant resources such as:
 
-These may be considered for Phase 2 only after the 4×4 INT8 design is functionally verified and its implementation results are documented.
+-   LUTs.
+-   Flip-flops.
+-   BRAM.
+-   DSP blocks.
+-   Achieved clock frequency.
+-   Timing slack.
 
----
+### ASIC experiment
 
-## 13. Success criteria
+An ASIC implementation experiment may use Yosys and an OpenLane/OpenROAD
+flow with a suitable open PDK such as SKY130, subject to tool
+compatibility and successful physical-design execution.
 
-Phase 1 is considered successful when:
+Report:
 
-1. The 4×4 INT8 systolic array computes correct results against the Python reference.
-2. INT32 accumulation works across the required K tiling cases.
-3. The activation, weight, and accumulator buffers operate correctly.
-4. The controller can launch and complete supported operations.
-5. The fixed-point post-processing path matches the Python golden model bit-for-bit.
-6. The four-lane SIMD unit correctly executes its required operations.
-7. The MNIST inference workload runs through the accelerator with documented accuracy.
-8. The RTL passes the planned directed and randomized verification.
-9. FPGA synthesis/implementation results are recorded, if the target board is available.
-10. An ASIC-flow experiment is completed if the compatible environment is available; otherwise, the exact blocker and completed synthesis work are documented.
+-   Synthesized cell area.
+-   Core area and utilization.
+-   Timing.
+-   Power estimates, clearly identifying the estimation method.
+-   DRC/LVS status where the flow supports them.
 
-Performance claims must be supported by measured results and accompanied by the workload, clock frequency, cycle count, and measurement method.
+FPGA resource counts and ASIC standard-cell area are different metrics
+and must not be compared as if they were the same quantity.
 
----
+## 13. Design assumptions and items to validate
 
-## 14. Relationship to the 60-day roadmap
+The following are fixed architectural choices:
 
-This specification defines the intended Phase 1 architecture. The existing 60-day roadmap remains the implementation schedule.
+-   4×4 weight-stationary array.
+-   INT8 operands and INT32 accumulation.
+-   Separate 32-bit activation and weight read ports.
+-   Two 16-byte activation banks.
+-   Two 16-byte weight banks.
+-   Active and shadow INT8 weight registers in every PE.
+-   16-byte INT32 bias buffer.
+-   Two 64-byte INT32 accumulator banks.
+-   Four-lane post-processing.
+-   Per-result output-coordinate and accumulator-bank metadata.
+-   First-partial-sum overwrite and subsequent accumulation.
+-   M/N/K tile-loop control.
 
-| Roadmap milestone | Specification work |
-|---|---|
-| Day 7 | Freeze this hardware specification |
-| Day 8 | Architecture diagram and dataflow timing |
-| Days 9–12 | MNIST model, quantization, golden model, test vectors |
-| Days 13–20 | MAC, PE, systolic array, skew, array verification |
-| Days 21–24 | Activation, weight, and accumulator buffers |
-| Days 25–30 | Controller, post-processing, tiling, top-level integration |
-| Days 31–36 | cocotb and full-system verification |
-| Days 37–45 | Synthesis and physical implementation experiments |
-| Day 46 | Implement and verify double-buffered load/compute overlap |
-| Day 47 | Implement and measure zero-value operand gating |
-| Days 48–60 | Re-verification, benchmarking, documentation, and presentation |
+The following are implementation details that must be verified rather
+than assumed:
 
-**Scope rule:** Do not expand the Phase 1 feature set before the 4×4 end-to-end design works. If time becomes constrained, defer optional SIMD operations and advanced optimizations before cutting verification.
+-   Exact PE operand and partial-sum routing.
+-   Row-skew schedule.
+-   Exact latency and initiation interval.
+-   Whether the proposed four-cycle pass cadence is sustainable under
+    memory timing.
+-   Safe active/shadow weight swap timing.
+-   Safe accumulator-bank swap and drain timing.
+-   Exact output-edge mapping and number of valid outputs per cycle.
+-   Memory write-port protocol and bandwidth.
+-   Fixed-point requantization details.
+
+These validation items do not require changing the block-level
+architecture unless simulation or synthesis demonstrates a correctness
+or feasibility problem.
+
+## 14. Phase 1 completion criteria
+
+Phase 1 is successful when:
+
+-   The 4×4 array computes tiled matrix multiplication correctly.
+-   INT32 partial sums are accumulated correctly across all K slices.
+-   Independent activation and weight read ports operate correctly.
+-   Buffer swaps preserve data under both normal operation and stalls.
+-   Per-PE shadow weight staging does not corrupt in-flight computation.
+-   Accumulator bank tags and first-write control prevent cross-tile
+    corruption.
+-   Post-processing matches the bit-exact software reference.
+-   The MNIST MLP can execute through the accelerator model with
+    measured accuracy.
+-   Synthesis and implementation results are documented honestly.
+-   The repository contains reproducible instructions, tests, and
+    measured results.
+
+------------------------------------------------------------------------
+
+**Specification note:** This document freezes the Phase 1 block-level
+architecture. It does not claim that all cycle-level scheduling
+assumptions have already been proven. Those are verified during the
+corresponding RTL and testbench stages.
