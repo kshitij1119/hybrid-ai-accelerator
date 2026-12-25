@@ -1,4 +1,3 @@
-
 from pathlib import Path
 import numpy as np
 
@@ -62,7 +61,9 @@ def pack_lanes(values, bits):
     result = 0
 
     for lane, value in enumerate(values):
-        result |= (int(value) & ((1 << bits) - 1)) << (lane * bits)
+        result |= (
+            int(value) & ((1 << bits) - 1)
+        ) << (lane * bits)
 
     return result
 
@@ -71,8 +72,16 @@ def main():
     if not MODEL_PATH.exists():
         raise FileNotFoundError(MODEL_PATH)
 
-    if not (VECTOR_DIR / f"reference_image_{IMAGE_INDEX}.hex").exists():
-        raise FileNotFoundError("First-layer reference file is missing.")
+    reference_path = (
+        VECTOR_DIR / f"reference_image_{IMAGE_INDEX}.hex"
+    )
+
+    if not reference_path.exists():
+        raise FileNotFoundError(
+            "First-layer reference file is missing."
+        )
+
+    VECTOR_DIR.mkdir(parents=True, exist_ok=True)
 
     data = np.load(MODEL_PATH)
 
@@ -95,8 +104,8 @@ def main():
     bias_words = []
     multiplier_words = []
     shift_words = []
-    expected_words = []
 
+    # Keep all 64 expected INT8 values individually.
     expected_all = []
 
     for group in range(CHANNELS // LANES):
@@ -107,7 +116,6 @@ def main():
         group_biases = []
         group_multipliers = []
         group_shifts = []
-        expected = []
 
         for channel in range(start, end):
             bias = int(biases[channel])
@@ -132,7 +140,8 @@ def main():
 
             if not -2147483648 <= mac_only <= 2147483647:
                 raise OverflowError(
-                    f"MAC-only accumulator outside INT32 at {channel}"
+                    f"MAC-only accumulator outside INT32 "
+                    f"at channel {channel}"
                 )
 
             accumulators.append(mac_only)
@@ -147,7 +156,6 @@ def main():
                 right_shift
             )
 
-            expected.append(result)
             expected_all.append(result)
 
         accumulator_words.append(
@@ -166,16 +174,14 @@ def main():
             pack_lanes(group_shifts, 6)
         )
 
-        expected_words.append(
-            pack_lanes(expected, 8)
-        )
-
     files = {
-        "requant_accumulator.hex": (accumulator_words, 32),
-        "requant_bias.hex": (bias_words, 32),
-        "requant_multiplier.hex": (multiplier_words, 32),
-        "requant_shift.hex": (shift_words, 6),
-        "requant_expected.hex": (expected_words, 8),
+        "requant_accumulator.hex": (accumulator_words, 128),
+        "requant_bias.hex": (bias_words, 128),
+        "requant_multiplier.hex": (multiplier_words, 128),
+        "requant_shift.hex": (shift_words, 24),
+
+        # 64 individual INT8 outputs, one per line.
+        "requant_expected.hex": (expected_all, 8),
     }
 
     for filename, (values, bits) in files.items():
@@ -191,13 +197,18 @@ def main():
     print("Image index:             ", IMAGE_INDEX)
     print("Output channels:         ", CHANNELS)
     print("SIMD groups:             ", CHANNELS // LANES)
+    print("Expected INT8 values:    ", len(expected_all))
     print("Bias addition:           ", "Inside SIMD")
     print("Rounding:                ", "Ties away from zero")
     print("Activation:              ", "ReLU")
-    print("Output format:           ", "Signed INT8")
+    print("Output format:           ", "INT8")
     print("-" * 44)
-    print("Expected output range:   ",
-          min(expected_all), "to", max(expected_all))
+    print(
+        "Expected output range:   ",
+        min(expected_all),
+        "to",
+        max(expected_all)
+    )
     print("-" * 44)
     print("PASS: Requantization vectors exported")
     print("Directory:", VECTOR_DIR)
