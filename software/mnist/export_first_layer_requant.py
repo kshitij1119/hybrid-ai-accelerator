@@ -1,12 +1,13 @@
 from pathlib import Path
+import argparse
 import numpy as np
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
 MODEL_PATH = ROOT / "model" / "mlp_int8_bitexact.npz"
 VECTOR_DIR = ROOT / "hardware" / "test_vectors" / "mnist_first_layer"
 
-IMAGE_INDEX = 0
 CHANNELS = 64
 LANES = 4
 
@@ -35,8 +36,14 @@ def requantize(accumulator, bias, multiplier, right_shift):
     return result
 
 
-def load_reference():
-    path = VECTOR_DIR / f"reference_image_{IMAGE_INDEX}.hex"
+def load_reference(image_index):
+    path = VECTOR_DIR / f"reference_image_{image_index}.hex"
+
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Reference file not found: {path}\n"
+            "Run export_first_layer_tiles.py first."
+        )
 
     values = []
 
@@ -51,7 +58,8 @@ def load_reference():
 
     if len(values) != CHANNELS:
         raise ValueError(
-            f"Expected {CHANNELS} reference values, got {len(values)}"
+            f"Expected {CHANNELS} reference values, "
+            f"got {len(values)}"
         )
 
     return np.asarray(values, dtype=np.int64)
@@ -69,17 +77,27 @@ def pack_lanes(values, bits):
 
 
 def main():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(MODEL_PATH)
 
-    reference_path = (
-        VECTOR_DIR / f"reference_image_{IMAGE_INDEX}.hex"
+    parser = argparse.ArgumentParser(
+        description="Export first-layer MNIST requantization vectors."
     )
 
-    if not reference_path.exists():
-        raise FileNotFoundError(
-            "First-layer reference file is missing."
-        )
+    parser.add_argument(
+        "--image-index",
+        type=int,
+        default=0,
+        help="MNIST test image index"
+    )
+
+    args = parser.parse_args()
+
+    image_index = args.image_index
+
+    if image_index < 0:
+        raise ValueError("Image index cannot be negative.")
+
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(MODEL_PATH)
 
     VECTOR_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -89,7 +107,7 @@ def main():
     multipliers = data["M1"].astype(np.int64)
     exponents = data["S1"].astype(np.int32)
 
-    reference = load_reference()
+    reference = load_reference(image_index)
 
     if biases.shape != (CHANNELS,):
         raise ValueError("Unexpected bias1_q shape")
@@ -105,10 +123,10 @@ def main():
     multiplier_words = []
     shift_words = []
 
-    # Keep all 64 expected INT8 values individually.
     expected_all = []
 
     for group in range(CHANNELS // LANES):
+
         start = group * LANES
         end = start + LANES
 
@@ -118,6 +136,7 @@ def main():
         group_shifts = []
 
         for channel in range(start, end):
+
             bias = int(biases[channel])
             multiplier = int(multipliers[channel])
             exponent = int(exponents[channel])
@@ -126,13 +145,13 @@ def main():
 
             if not 1 <= right_shift <= 62:
                 raise ValueError(
-                    f"Unsupported shift for channel {channel}: "
+                    f"Unsupported shift at channel {channel}: "
                     f"{right_shift}"
                 )
 
             if not 0 < multiplier <= 0x7FFFFFFF:
                 raise ValueError(
-                    f"Invalid multiplier for channel {channel}"
+                    f"Invalid multiplier at channel {channel}"
                 )
 
             # Hardware SIMD adds bias internally.
@@ -140,8 +159,7 @@ def main():
 
             if not -2147483648 <= mac_only <= 2147483647:
                 raise OverflowError(
-                    f"MAC-only accumulator outside INT32 "
-                    f"at channel {channel}"
+                    f"INT32 accumulator overflow at channel {channel}"
                 )
 
             accumulators.append(mac_only)
@@ -179,40 +197,46 @@ def main():
         "requant_bias.hex": (bias_words, 128),
         "requant_multiplier.hex": (multiplier_words, 128),
         "requant_shift.hex": (shift_words, 24),
-
-        # 64 individual INT8 outputs, one per line.
         "requant_expected.hex": (expected_all, 8),
     }
 
     for filename, (values, bits) in files.items():
+
         path = VECTOR_DIR / filename
 
         with open(path, "w", encoding="utf-8") as file:
+
             for value in values:
                 file.write(signed_hex(value, bits) + "\n")
 
-    print("=" * 44)
+    print()
+    print("=" * 48)
     print("FIRST-LAYER REQUANTIZATION EXPORT")
-    print("=" * 44)
-    print("Image index:             ", IMAGE_INDEX)
-    print("Output channels:         ", CHANNELS)
-    print("SIMD groups:             ", CHANNELS // LANES)
-    print("Expected INT8 values:    ", len(expected_all))
-    print("Bias addition:           ", "Inside SIMD")
-    print("Rounding:                ", "Ties away from zero")
-    print("Activation:              ", "ReLU")
-    print("Output format:           ", "INT8")
-    print("-" * 44)
+    print("=" * 48)
+
+    print(f"Image index:          {image_index}")
+    print(f"Output channels:      {CHANNELS}")
+    print(f"SIMD groups:          {CHANNELS // LANES}")
+    print(f"Expected INT8 values: {len(expected_all)}")
+
+    print("-" * 48)
+
     print(
-        "Expected output range:   ",
-        min(expected_all),
-        "to",
-        max(expected_all)
+        f"Expected output range: "
+        f"{min(expected_all)} to {max(expected_all)}"
     )
-    print("-" * 44)
+
+    print("Bias addition:        Inside SIMD")
+    print("Rounding:             Ties away from zero")
+    print("Activation:           ReLU")
+    print("Output format:        INT8")
+
+    print("-" * 48)
+
     print("PASS: Requantization vectors exported")
-    print("Directory:", VECTOR_DIR)
-    print("=" * 44)
+    print(f"Directory: {VECTOR_DIR}")
+
+    print("=" * 48)
 
 
 if __name__ == "__main__":

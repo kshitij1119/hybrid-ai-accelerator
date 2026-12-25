@@ -26,3 +26,11 @@ day9.zip
 .vscode/
 .DS_Store
 Thumbs.db
+
+# MNIST validation outputs
+logs/
+hardware/test_vectors/mnist_first_layer/activations_image_[1-9]*.hex
+hardware/test_vectors/mnist_first_layer/weights_image_[1-9]*.hex
+hardware/test_vectors/mnist_first_layer/biases_image_[1-9]*.hex
+hardware/test_vectors/mnist_first_layer/reference_image_[1-9]*.hex
+hardware/test_vectors/mnist_first_layer/metadata_image_[1-9]*.json
