@@ -4,31 +4,26 @@ module accelerator_streaming_simd_top (
     input wire clk,
     input wire rst,
 
-    // Job configuration
     input wire start,
     input wire acc_bank,
     input wire [3:0] acc_base_addr,
     input wire [7:0] k_tiles_total,
 
-    // Streaming K-tile interface
     input wire tile_valid,
     output wire tile_ready,
     input wire [127:0] tile_weights,
     input wire [31:0] tile_activation,
 
-    // SIMD configuration
     input wire [127:0] bias_in,
     input wire [127:0] multiplier_in,
     input wire [23:0] shift_in,
     input wire [3:0] relu_enable,
 
-    // Status
     output wire busy,
     output reg done,
     output reg result_valid,
     output wire error,
 
-    // Results
     output reg [127:0] accumulator_results,
     output reg [31:0] simd_results
 );
@@ -43,31 +38,30 @@ module accelerator_streaming_simd_top (
     reg [23:0] shift_latched;
     reg [3:0] relu_latched;
 
+    reg acc_bank_latched;
+    reg [3:0] acc_base_latched;
+    reg [7:0] k_tiles_latched;
+
     wire core_busy;
     wire core_done;
     wire core_error;
 
     wire [127:0] core_results;
-    wire [31:0] postprocess_results;
-
     wire core_tile_ready;
 
-    reg acc_bank_latched;
-    reg [3:0] acc_base_latched;
-    reg [7:0] k_tiles_latched;
+    wire simd_out_valid;
+    wire [31:0] pipeline_results;
 
     assign busy = job_active || core_busy || core_start;
 
     assign error = error_sticky || core_error;
 
-    assign tile_ready = job_active &&
-                        core_tile_ready;
+    assign tile_ready =
+        job_active && core_tile_ready;
 
-    
-
-    // ------------------------------------------------
-    // K-tile accumulator
-    // ------------------------------------------------
+    // --------------------------------------------------------
+    // K-TILE ACCUMULATOR
+    // --------------------------------------------------------
 
     k_tile_accumulator_controller core (
         .clk(clk),
@@ -91,27 +85,34 @@ module accelerator_streaming_simd_top (
         .final_results(core_results)
     );
 
-   
-    // ------------------------------------------------
-    // SIMD postprocessor
-    // ------------------------------------------------
+    // --------------------------------------------------------
+    // FOUR-STAGE SIMD PIPELINE
+    // --------------------------------------------------------
 
-    simd_postprocess postprocessor (
+    simd_postprocess_pipeline postprocessor (
+        .clk(clk),
+        .rst(rst),
+
+        .in_valid(core_done),
+
         .accumulator_in(core_results),
         .bias_in(bias_latched),
         .multiplier_in(multiplier_latched),
         .shift_in(shift_latched),
         .relu_enable(relu_latched),
-        .output_data(postprocess_results)
+
+        .out_valid(simd_out_valid),
+        .output_data(pipeline_results)
     );
 
-    // ------------------------------------------------
-    // Top-level control
-    // ------------------------------------------------
+    // --------------------------------------------------------
+    // TOP-LEVEL CONTROL
+    // --------------------------------------------------------
 
     always @(posedge clk) begin
 
         if (rst) begin
+
             core_start <= 0;
             job_active <= 0;
             start_armed <= 1;
@@ -131,9 +132,8 @@ module accelerator_streaming_simd_top (
 
             done <= 0;
             result_valid <= 0;
-        end
 
-        else begin
+        end else begin
 
             core_start <= 0;
             done <= 0;
@@ -141,6 +141,10 @@ module accelerator_streaming_simd_top (
 
             if (!start)
                 start_armed <= 1;
+
+            // ------------------------------------------------
+            // ACCEPT NEW JOB
+            // ------------------------------------------------
 
             if (start && start_armed) begin
 
@@ -176,10 +180,21 @@ module accelerator_streaming_simd_top (
                 end
             end
 
-            if (core_done) begin
+            // ------------------------------------------------
+            // CAPTURE ACCUMULATOR RESULTS
+            // ------------------------------------------------
 
+            if (core_done) begin
                 accumulator_results <= core_results;
-                simd_results <= postprocess_results;
+            end
+
+            // ------------------------------------------------
+            // COMPLETE ONLY AFTER SIMD PIPELINE FINISHES
+            // ------------------------------------------------
+
+            if (simd_out_valid) begin
+
+                simd_results <= pipeline_results;
 
                 job_active <= 0;
 
