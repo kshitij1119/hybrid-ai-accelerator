@@ -1,60 +1,81 @@
 # Verification Results
 
-## Summary
+## 1. Verification Summary
 
-The accelerator has progressed beyond software-only vector generation. RTL modules and the integrated streaming datapath have been exercised in simulation, including an end-to-end MNIST inference testbench.
+Verification covers four progressive levels:
+1. **Software Golden Reference:** Bit-exact INT8 fixed-point Python model validated against FP32 PyTorch baseline on MNIST.
+2. **Block-Level & End-to-End MNIST RTL Simulation:** Unit testbenches across all compute/memory modules plus an automated 100-image end-to-end MNIST RTL validation suite.
+3. **AXI4 & UART Host Subsystem RTL Simulation:** Dedicated protocol, error-handling, and full-system testbenches for AXI4-Lite, AXI4-Stream, and the UART-to-AXI host bridge.
+4. **FPGA Synthesis & Post-Route Verification:** Vivado 2026.1 synthesis, placement, routing, and static timing analysis on `xc7a100tcsg324-1` at 100 MHz.
 
-The automated MNIST subset run reported:
+---
+
+## 2. End-to-End MNIST RTL Validation (100-Image Subset)
+
+Executed via `scripts/run_mnist_validation.ps1` driving `hardware/tb/mnist_end_to_end_tb.v`:
 
 | Metric | Result |
 |---|---:|
-| Images attempted | 100 |
-| Images verified | 100 |
+| Software FP32 reference accuracy (MNIST test set) | 97.40% |
+| Software INT8 bit-exact reference accuracy (MNIST test set) | 97.37% |
+| RTL end-to-end images attempted | 100 |
+| **RTL end-to-end images verified bit-exactly** | **100** |
 | Failed images | 0 |
-| Script/runtime errors | 0 |
-| Subset verification rate | 100% |
+| Script / runtime errors | 0 |
 
-These results were reported from the Windows run of scripts/run_mnist_validation.ps1. They describe testbench verification on the selected 100 images, not 100% classification accuracy across MNIST.
+### What Each Image Test Checks
+1. Exports image-specific quantized inputs, Layer 1 weights/biases, and expected reference vectors.
+2. Simulates Layer 1 (`784 → 64`) K-tile execution through the RTL accelerator.
+3. Verifies Layer 1 post-processed hidden activations bit-for-bit against the Python reference.
+4. Feeds verified hidden activations into Layer 2 (`64 → 10`) RTL execution.
+5. Verifies Layer 2 accumulator outputs, post-processed logits, and predicted class against the reference.
 
-## What the end-to-end test checks
+> **Important Distinction:** `100 / 100` is the bit-exact RTL verification pass rate on the selected 100-image subset. It confirms hardware-to-software equivalence, not 100% MNIST classification accuracy.
 
-For each selected image, the validation flow:
-1. Exports the image's quantized input, first-layer weights, biases, and expected reference values.
-2. Simulates first-layer K-tile execution through the RTL accelerator.
-3. Checks first-layer post-processed hidden activations against the generated expected values.
-4. Supplies the verified hidden activations to the second-layer RTL execution.
-5. Checks second-layer accumulator and post-processed output values against the Python reference.
-6. Compares the final predicted class with the expected label.
+---
 
-The testbench is hardware/tb/mnist_end_to_end_tb.v; the automation entry point is scripts/run_mnist_validation.ps1.
+## 3. RTL Testbench Coverage Matrix
 
-## Other simulation coverage
+| Subsystem | Testbenches (`hardware/tb/`) | Verified Behaviors |
+|---|---|---|
+| **Arithmetic & Systolic Array** | `mac_pe_tb.v`, `systolic_pe_tb.v`, `systolic_array_tb.v`, `systolic_array_accum_tb.v`, `systolic_array_boundary_tb.v`, `systolic_array_timing_tb.v`, `systolic_array_stress_tb.v` | Signed INT8×INT8→INT32 MAC, shadow/active weight swap, boundary conditions, timing alignment, 128-transaction stress |
+| **Buffers & Controllers** | `activation_buffer_tb.v`, `activation_buffer_controller_tb.v`, `weight_buffer_tb.v`, `weight_buffer_controller_tb.v`, `accumulator_buffer_tb.v`, `accumulator_buffer_controller_tb.v` | Dual-bank read/write isolation, bank swap handshakes, address sequencing |
+| **K-Tile & SIMD Pipeline** | `k_tile_accumulator_controller_tb.v`, `simd_postprocess_tb.v`, `simd_postprocess_pipeline_tb.v`, `simd_postprocess_mnist_tb.v`, `simd_accumulator_integration_tb.v`, `accelerator_top_tb.v`, `accelerator_k_tile_top_tb.v`, `accelerator_k_tile_simd_top_tb.v`, `accelerator_k_tile_full_system_tb.v`, `accelerator_k_tile_python_reference_tb.v`, `accelerator_streaming_simd_tb.v` | Multi-tile accumulation, zero-seed vs. accumulate-seed, pipelined bias/requant/round/ReLU, back-to-back streaming jobs |
+| **MNIST Layer & End-to-End** | `mnist_first_layer_tb.v`, `mnist_first_layer_requant_tb.v`, `mnist_second_layer_tb.v`, `mnist_end_to_end_tb.v` | Layer 1, Layer 1 requant, Layer 2, and full 2-layer end-to-end MNIST inference |
+| **AXI4-Lite & AXI4-Stream** | `accelerator_axi_lite_ctrl_tb.v`, `accelerator_axis_stream_bridge_tb.v`, `accelerator_axis_error_tb.v`, `accelerator_axi_system_tb.v` | Register read/write, byte strobes, `SLVERR` on invalid/RO writes, 5-word tile framing, `TLAST` error detection, backpressure, full AXI system run |
+| **UART-to-AXI Host Bridge** | `uart_loopback_tb.v`, `uart_packet_rx_tb.v`, `uart_packet_dispatcher_tb.v`, `uart_axi_lite_master_tb.v`, `uart_axi_stream_master_tb.v`, `uart_accelerator_host_tb.v` | Serial RX/TX framing, `0xA5` sync & XOR checksum, command dispatch (`0x01`/`0x02`/`0x10`), unsupported command flagging, full UART-to-AXI host integration |
 
-The repository also contains focused testbenches and verification records for:
-- Signed MAC arithmetic and active/shadow PE weights.
-- 4×4 weight-stationary systolic-array operation.
-- Activation, weight, and accumulator buffers and their controllers.
-- K-tile accumulation, including seeded partial sums.
-- Four-lane SIMD fixed-point post-processing.
-- Streaming accelerator integration and back-to-back jobs.
+---
 
-See the individual verification notes in this directory for block-level details.
+## 4. FPGA Implementation Verification (Vivado 2026.1)
 
-## Reproduction
+- **Design:** `accelerator_axi_top` on `xc7a100tcsg324-1` @ 100 MHz
+- **Post-Route Timing:** WNS = `+0.647 ns`, TNS = `0.000 ns`, WHS = `+0.026 ns`, THS = `0.000 ns` (`0` failing endpoints across `8,483` endpoints)
+- **Routing:** `8,591 / 8,591` routable nets routed, `0` routing errors
+- **Utilization:** `5,341` LUTs (`8.42%`), `3,564` FFs (`2.81%`, `0` latches), `16` DSP48E1 (`6.67%`), `0` BRAM
 
-From the repository root in Windows PowerShell:
+See [fpga_implementation.md](fpga_implementation.md) for complete reports.
 
-    . "C:\oss-cad-suite\oss-cad-suite\environment.ps1"
-    powershell -ExecutionPolicy Bypass -File scripts\run_mnist_validation.ps1
+---
 
-The script creates local logs and a CSV summary in logs\mnist_100\. Those generated files are excluded from version control; rerun the script to regenerate them.
+## 5. Reproduction Commands
 
-## Interpretation and limitations
+From the repository root in Windows PowerShell with OSS CAD Suite installed:
 
-- A 100/100 testbench pass rate means all checks in this selected subset passed. It is not the MNIST model's accuracy metric.
-- The software reference model reports 97.40% FP32 accuracy and 97.37% INT8 bit-exact accuracy on its evaluation set. Those are software results, not an independently measured full-dataset RTL accuracy result.
-- This is functional RTL simulation evidence. It does not establish FPGA functionality, timing closure, maximum clock frequency, resource utilization, power, or performance improvement.
-- Full 10,000-image RTL test-set validation has not been reported as completed.
-- FPGA synthesis, implementation, bitstream generation, and physical-board validation remain outstanding.
+```powershell
+. "C:\oss-cad-suite\oss-cad-suite\environment.ps1"
 
-All performance and FPGA claims should be updated only after corresponding tool reports or board measurements are available.
+# Run core, AXI4, and UART RTL regression suite
+powershell -ExecutionPolicy Bypass -File scripts\run_regression.ps1
+
+# Run automated 100-image end-to-end MNIST RTL validation
+powershell -ExecutionPolicy Bypass -File scripts\run_mnist_validation.ps1
+```
+
+---
+
+## 6. Remaining Validation Scope
+
+- Full 10,000-image MNIST test-set RTL simulation.
+- Board-level Nexys A7-100T XDC integration, bitstream generation, and physical UART hardware inference.
+- Measured on-board FPGA throughput and power benchmarks.

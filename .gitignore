@@ -1,7 +1,48 @@
+# Build & synthesis artifacts
 build/
+.Xil/
+clockInfo.txt
 *.jou
 *.backup.jou
-*.vcd
-*.vvp
+*.str
+*.dcp
 *.log
-ai_accelerator_handoff.zip
+
+# Simulation outputs & waveforms
+*.vvp
+*.vcd
+*.fst
+*_sim
+hardware/tb/mac_pe_sim
+hardware/tb/systolic_pe_sim
+
+# Local validation logs
+logs/
+
+# Raw datasets & trained model weights (regenerate via software/mnist/ scripts)
+data/
+model/
+models/
+
+# Batch-generated per-image MNIST vectors (image 0 is kept as a sample reference)
+hardware/test_vectors/mnist_first_layer/*_image_[1-9].hex
+hardware/test_vectors/mnist_first_layer/*_image_[1-9][0-9].hex
+hardware/test_vectors/mnist_first_layer/*_image_[1-9][0-9][0-9].hex
+hardware/test_vectors/mnist_first_layer/metadata_image_[1-9].json
+hardware/test_vectors/mnist_first_layer/metadata_image_[1-9][0-9].json
+hardware/test_vectors/mnist_first_layer/metadata_image_[1-9][0-9][0-9].json
+
+# Archives & local scratch files
+*.zip
+and_gate.v
+and_gate_synth.v
+hello.v
+hello_sim
+hardware_specification-1.md
+hardware/rtl/simd_accumulator_integration_tb.v
+
+# Python & OS caches
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

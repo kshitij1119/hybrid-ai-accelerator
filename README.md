@@ -1,88 +1,166 @@
 # Hybrid GPU/TPU-Inspired Programmable AI Hardware Accelerator
 
-A hardware-oriented neural-network inference accelerator built around a 4×4 weight-stationary systolic array, INT8 operands, INT32 accumulation, double-buffered tile storage, and four-lane fixed-point post-processing.
+> **Verilog HDL** · **Artix-7 (`xc7a100tcsg324-1`)** · **Vivado 2026.1 Post-Route @ 100 MHz (`WNS +0.647 ns`)** · **100/100 MNIST RTL Verified**
 
-The project progresses from a bit-exact Python reference model to RTL modules, integrated simulation, and eventual FPGA evaluation. GPU/TPU-inspired describes the architectural ideas; this is not a general-purpose GPU or a complete TPU.
+A synthesizable, bit-exact neural-network inference accelerator implemented in Verilog HDL. The architecture combines a **4×4 weight-stationary INT8 systolic array** (TPU-inspired) with a **4-lane pipelined SIMD fixed-point post-processing unit** (GPU-inspired), **dual-bank tile buffers**, an **AXI4-Lite / AXI4-Stream SoC wrapper**, and a **UART-to-AXI host bridge**.
 
-## Current status
+The design is verified bit-exactly against a fixed-point Python MNIST reference model and has achieved **post-route timing closure at 100 MHz** on a Xilinx Artix-7 (`xc7a100tcsg324-1`, Nexys A7-100T) in Vivado 2026.1.
 
-**Completed**
-- Python MNIST MLP training, INT8 quantization, and bit-exact fixed-point reference.
-- RTL MAC processing elements and 4×4 weight-stationary systolic array.
-- Activation, weight, and accumulator buffers with control logic.
-- Four-lane SIMD post-processing with bias, fixed-point requantization, rounding, saturation, and optional ReLU.
-- K-tile accumulation and streaming accelerator integration.
-- Layer-level MNIST hardware simulations.
-- End-to-end RTL simulation on 100 selected MNIST test images: **100 verified, 0 failed**, using the automated validation script.
+> **Scope note:** "GPU/TPU-inspired" describes the architectural concepts (systolic matrix compute + SIMD vector post-processing + double-buffered tiling); this is a focused educational/research inference accelerator, not a general-purpose GPU or commercial TPU.
 
-**Not yet demonstrated**
-- Full 10,000-image MNIST test-set accuracy measured through RTL.
-- FPGA synthesis, place-and-route, timing closure, resource utilization, or bitstream execution on the Nexys A7.
-- Measured clock frequency, power, throughput on FPGA, or performance/energy improvement over a CPU/GPU.
+---
 
-The 100/100 result is a functional simulation pass rate for the selected validation subset. It is **not** a claim of 100% MNIST classification accuracy.
+## System Architecture
 
-## Architecture
+```mermaid
+flowchart LR
+    subgraph Host["UART Host Bridge (uart_accelerator_host)"]
+        RX["uart_rx (115200 baud)"] --> PKT["uart_packet_rx (0xA5 sync + XOR)"]
+        PKT --> DISP["uart_packet_dispatcher (0x01 / 0x02 / 0x10)"]
+        DISP --> AXIL_M["uart_axi_lite_master"]
+        DISP --> AXIS_M["uart_axi_stream_master"]
+    end
 
-- 4×4 weight-stationary systolic array (16 processing elements).
-- Signed INT8 activations and weights.
-- Signed INT16 multiplication products and signed INT32 accumulation.
-- Separate activation and weight input paths.
-- Activation buffer: two banks × 16 bytes = 32 bytes total.
-- Weight buffer: two banks × 16 bytes = 32 bytes total.
-- Bias buffer: 16 bytes (four INT32 values).
-- Accumulator buffer: two banks × 16 INT32 entries = 128 bytes total.
-- Per-PE active and shadow weight registers.
-- Four-lane SIMD post-processing and fixed-point requantization.
-- Streaming K-tile execution for matrices larger than one tile.
+    subgraph Top["AXI Accelerator Top (accelerator_axi_top)"]
+        CTRL["accelerator_axi_lite_ctrl (CSR Map 0x00–0x40)"]
+        BRIDGE["accelerator_axis_stream_bridge (5x32b Tile Unpack / 32b Out)"]
+        subgraph Core["Streaming Compute Core (accelerator_streaming_simd_top)"]
+            KTILE["k_tile_accumulator_controller"]
+            SA["4x4 Weight-Stationary Systolic Array (16 PEs)"]
+            ACC["Dual-Bank INT32 Accumulator Buffer"]
+            SIMD["4-Lane Pipelined SIMD (Bias + Requant + ReLU)"]
+            KTILE <--> SA
+            SA <--> ACC
+            ACC --> SIMD
+        end
+        CTRL --> Core
+        CTRL --> BRIDGE
+        BRIDGE --> Core
+        Core --> BRIDGE
+    end
 
-The small operand buffers hold tiles, not complete MNIST layers. Larger vectors and matrices are processed as a sequence of K tiles.
+    AXIL_M -- "AXI4-Lite" --> CTRL
+    AXIS_M -- "AXI4-Stream (32-bit)" --> BRIDGE
+    BRIDGE -- "AXI4-Stream Out (4xINT8)" --> OUT["Host / DMA Sink"]
+```
 
-See [docs/architecture.md](docs/architecture.md) and [docs/hardware_specification.md](docs/hardware_specification.md).
+### Core Compute & Storage Specifications
 
-## Workload and reference results
+| Component | Implementation Detail |
+|---|---|
+| **Systolic Array** | 4×4 weight-stationary array (16 PEs), per-PE active & shadow INT8 weight registers, 16 MACs/cycle theoretical peak |
+| **Numeric Pipeline** | Signed INT8 activations & weights → INT16 products → INT32 partial-sum accumulation → INT8 requantized output |
+| **Activation / Weight Buffers** | 2 banks × 16 bytes each (32 bytes per operand buffer; tile-level streaming for arbitrarily large layers) |
+| **Accumulator Buffer** | 2 banks × 16 × INT32 entries (128 bytes total) |
+| **Bias Buffer** | 4 × INT32 registers (16 bytes) |
+| **SIMD Post-Processing** | 4-lane pipelined bias add, fixed-point multiply-shift requantization, ties-away-from-zero rounding, saturation, optional ReLU |
+| **SoC Interfaces** | AXI4-Lite control/status register slave (`0x00`–`0x40`) + 32-bit AXI4-Stream input/output data bridge |
+| **Host Interface** | UART receiver (`CLKS_PER_BIT = 868` @ 100 MHz), framed packet parser (`0xA5` sync + XOR checksum), AXI-Lite & AXI-Stream masters |
 
-The initial workload is an MNIST multilayer perceptron:
+---
 
-    Input:        784 features
-    Hidden layer: 64 neurons + ReLU
-    Output layer: 10 classes
+## Project Progress & Verification Status
 
-| Metric | Result |
-|---|---:|
-| FP32 software reference accuracy | 97.40% |
-| INT8 bit-exact software reference accuracy | 97.37% |
-| End-to-end RTL simulation subset | 100 / 100 images verified |
+| Engineering Phase | Status | Evidence / Key Result |
+|---|---|---|
+| **1. Python Golden Reference & Quantization** | Completed | MNIST MLP (`784 → 64 → 10`): **97.40%** FP32, **97.37%** INT8 bit-exact software accuracy |
+| **2. Core RTL Datapath & Controllers** | Completed | 4×4 systolic array, double-buffered tile storage, K-tile streaming controller, 4-lane pipelined SIMD |
+| **3. End-to-End MNIST RTL Simulation** | Completed | **100 / 100** selected MNIST test images verified bit-exactly with **0 failures** |
+| **4. AXI4-Lite & AXI4-Stream Integration** | Completed | Full register slave, stream tile bridge, error handling, and system-level RTL testbenches |
+| **5. FPGA Synthesis & Post-Route Implementation** | Completed | Vivado 2026.1 on `xc7a100tcsg324-1` @ **100 MHz**: **WNS +0.647 ns**, **0 routing errors** |
+| **6. UART-to-AXI Host Bridge** | Completed | Packet framing (`0x01`/`0x02`/`0x10`), dispatcher, AXI-Lite/Stream masters, and host RTL testbenches |
+| **7. Board-Level FPGA Bring-Up (Nexys A7-100T)** | Next Milestone | Physical XDC pin/IO constraints, bitstream generation, and on-board UART hardware inference |
 
-The first two accuracy values are software-model results. The 100-image figure is the number of images whose expected layer outputs and final inference path passed the RTL testbench; it is not the model's classification accuracy.
+> **Accuracy vs. Verification Note:** The `100 / 100` RTL result confirms bit-exact functional equivalence against the Python fixed-point reference on 100 selected MNIST test images. It is a **hardware verification pass rate**, not a claim of 100% classification accuracy. Full 10,000-image RTL accuracy and on-board FPGA power/throughput measurements are planned for Phase 7.
 
-## Repository layout
+---
 
-- hardware/rtl/ — synthesizable RTL modules.
-- hardware/tb/ — Verilog testbenches, including end-to-end MNIST validation.
-- hardware/test_vectors/ — reference and simulation vectors.
-- software/mnist/ — training, quantization, reference, and vector-export scripts.
-- scripts/run_mnist_validation.ps1 — automated 100-image end-to-end simulation.
-- docs/ — architecture, hardware specification, and verification records.
+## FPGA Post-Route Implementation Results (`accelerator_axi_top`)
 
-## Run the 100-image end-to-end simulation
+Implemented standalone in **AMD Vivado v.2026.1** targeting the **Nexys A7-100T (`xc7a100tcsg324-1`)** at **100 MHz** (`10.000 ns` clock period).
 
-On Windows, from the repository root, with Python and OSS CAD Suite installed:
+### Timing Closure Progression (100 MHz Target)
 
-    . "C:\oss-cad-suite\oss-cad-suite\environment.ps1"
-    powershell -ExecutionPolicy Bypass -File scripts\run_mnist_validation.ps1
+| Stage | Design | WNS (ns) | TNS (ns) | WHS (ns) | Failing Endpoints | Status |
+|---|---|---:|---:|---:|---:|---|
+| Initial Core Synthesis (unpipelined SIMD) | `accelerator_streaming_simd_top` | `-16.225` | `-515.062` | `+0.137` | 32 / 3,668 | Setup Violation |
+| Pipelined AXI Synthesis | `accelerator_axi_top` | `+2.594` | `0.000` | `+0.132` | 0 / 8,482 | **MET** |
+| **Post-Route Implementation (Routed)** | **`accelerator_axi_top`** | **`+0.647`** | **`0.000`** | **`+0.026`** | **0 / 8,483** | **MET (0 route errors)** |
 
-The script exports image-specific vectors, compiles the RTL testbench, runs the selected images, and writes logs and a CSV summary under logs\mnist_100\. Generated logs are local validation artifacts and are excluded from Git.
+### Post-Route Resource Utilization (`xc7a100tcsg324-1`)
 
-The software environment used during development includes Python, NumPy, PyTorch, Icarus Verilog, Yosys, Verilator, and GTKWave. Exact versions may differ by machine.
+| Resource | Used | Available | Utilization | Notes |
+|---|---:|---:|---:|---|
+| **Slice LUTs** | 5,341 | 63,400 | 8.42% | 5,297 Logic + 44 Distributed RAM |
+| **Slice Registers (FFs)** | 3,564 | 126,800 | 2.81% | 0 latches inferred |
+| **Slices** | 1,614 | 15,850 | 10.18% | 1,095 SLICEL + 519 SLICEM |
+| **DSP48E1** | 16 | 240 | 6.67% | Exact 1:1 mapping for 4×4 systolic array |
+| **Block RAM Tiles** | 0 | 135 | 0.00% | Small tile buffers mapped to Distributed RAM / registers |
+| **BUFGCTRL** | 1 | 32 | 3.13% | Single global clock domain (`clk`) |
 
-## Scope and next engineering milestones
+*Note: Post-route timing was closed on internal clock-to-clock paths (`0` unconstrained internal endpoints, `8,591/8,591` routable nets fully routed). External I/O delay and physical pin constraints will be added in the board-level XDC wrapper.*
 
-This is an RTL simulation-verified prototype, not yet an FPGA-validated accelerator. The next milestones are:
-1. Run lint and synthesis on the integrated top-level design.
-2. Resolve synthesis warnings and confirm inferred memories and arithmetic.
-3. Integrate the design with the selected Nexys A7 board variant and its clock/reset/I/O constraints.
-4. Run implementation, inspect timing and resource reports, and generate a bitstream.
-5. Validate inference on the physical FPGA and report measured results.
+See [docs/fpga_implementation.md](docs/fpga_implementation.md) for full synthesis, routing, and critical-path analysis.
 
-Performance, area, power, and FPGA operating frequency should be reported only after measurement.
+---
+
+## Repository Structure
+
+```text
+hybrid-ai-accelerator/
+├── hardware/
+│   ├── rtl/                  # Synthesizable Verilog RTL (core, buffers, SIMD, AXI4, UART host)
+│   ├── tb/                   # Unit, integration, MNIST, AXI4, and UART host testbenches
+│   └── test_vectors/         # Bit-exact reference vectors for MAC, array, requant, and MNIST
+├── software/
+│   └── mnist/                # PyTorch training, INT8 quantization, bit-exact reference & hex exporters
+├── scripts/
+│   ├── run_regression.ps1          # Automated Icarus Verilog regression suite (Core + AXI + UART)
+│   ├── run_mnist_validation.ps1    # Automated 100-image end-to-end MNIST RTL validation
+│   ├── run_axi_synthesis.tcl       # Vivado synthesis script for accelerator_axi_top
+│   └── run_axi_implementation.tcl  # Vivado opt/place/phys_opt/route implementation script
+└── docs/
+    ├── architecture.md             # Full system & datapath architecture
+    ├── axi_and_uart_interface.md   # AXI4-Lite CSR map, AXI4-Stream framing & UART packet protocol
+    ├── fpga_implementation.md      # Vivado 2026.1 synthesis & post-route timing/utilization report
+    ├── verification_results.md     # Simulation coverage, MNIST validation & testbench summary
+    ├── hardware_specification.md   # Phase 1 baseline hardware specification
+    ├── test_vectors.md             # Test vector format and generation workflow
+    └── milestones/                 # Daily engineering verification logs (Days 9–20)
+```
+
+---
+
+## Quickstart & Reproduction
+
+### 1. Run RTL Regression Suite (Windows / OSS CAD Suite)
+```powershell
+. "C:\oss-cad-suite\oss-cad-suite\environment.ps1"
+powershell -ExecutionPolicy Bypass -File scripts\run_regression.ps1
+```
+
+### 2. Run 100-Image End-to-End MNIST RTL Validation
+```powershell
+. "C:\oss-cad-suite\oss-cad-suite\environment.ps1"
+powershell -ExecutionPolicy Bypass -File scripts\run_mnist_validation.ps1
+```
+Logs and the per-image CSV summary are written locally to `logs\mnist_100\` (excluded from Git).
+
+### 3. Reproduce Vivado Synthesis & Post-Route Implementation
+```powershell
+vivado -mode batch -source scripts\run_axi_synthesis.tcl
+vivado -mode batch -source scripts\run_axi_implementation.tcl
+```
+Reports and checkpoints are generated under `build\synthesis\axi\` and `build\implementation\axi\`.
+
+---
+
+## Documentation Index
+
+- **[Architecture Overview](docs/architecture.md)** — Systolic array, buffer hierarchy, K-tile streaming, pipelined SIMD, AXI wrapper, and UART host.
+- **[AXI4 & UART Interface Specification](docs/axi_and_uart_interface.md)** — Register map (`0x00`–`0x40`), AXI4-Stream tile framing, and UART binary packet protocol.
+- **[FPGA Synthesis & Implementation Report](docs/fpga_implementation.md)** — Vivado 2026.1 timing closure progression, resource utilization, and routing metrics.
+- **[Verification Results](docs/verification_results.md)** — Full testbench matrix across compute core, MNIST inference, AXI4 interfaces, and UART host.
+- **[Hardware Specification (Phase 1 Baseline)](docs/hardware_specification.md)** — Original architectural specification and numeric contracts.
+- **[Test Vectors Guide](docs/test_vectors.md)** — Reference vector generation and validation flow.
+- **[Milestone Logs](docs/milestones/)** — Historical day-by-day engineering logs (Days 9–20).
