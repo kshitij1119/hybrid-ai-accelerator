@@ -298,7 +298,10 @@ module simd_postprocess_pipeline (
             for (i = 0; i < 4; i = i + 1) begin
 
                 product_mreg_s2[i] <=
-                    $signed(biased_s1[i]) * $signed(multiplier_s1[i]);
+                    $signed({{32{biased_s1[i][31]}},
+                              biased_s1[i]}) *
+                    $signed({{32{multiplier_s1[i][31]}},
+                              multiplier_s1[i]});
 
                 shift_s2a[i] <= shift_s1[i];
                 relu_s2a[i] <= relu_s1[i];

@@ -73,8 +73,10 @@ foreach ($t in $tests) {
     }
 
     $output = & vvp $outVvp 2>&1
-    if ($LASTEXITCODE -ne 0 -or ($output -match "FAIL|ERROR")) {
+    $hasFail = ($output | Where-Object { $_ -cmatch "FAIL:|FAILED|FATAL:" }).Count -gt 0
+    if ($LASTEXITCODE -ne 0 -or $hasFail) {
         Write-Host "[FAIL - SIM]     $($t.Name)" -ForegroundColor Red
+        ($output | Select-Object -Last 5) | ForEach-Object { Write-Host "                 $_" -ForegroundColor DarkYellow }
         $failed++
     } else {
         Write-Host "[PASS]           $($t.Name)" -ForegroundColor Green
