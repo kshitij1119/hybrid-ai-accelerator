@@ -187,7 +187,7 @@ module accelerator_axis_stream_bridge (
                 // final word of final tile.
 
                 if (
-                    s_axis_tlast !==
+                    s_axis_tlast !=
                     (
                         (tile_index == tiles_expected - 1) &&
                         (word_index == 3'd4)

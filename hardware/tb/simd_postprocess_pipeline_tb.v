@@ -265,7 +265,7 @@ module simd_postprocess_pipeline_tb;
         @(negedge clk);
         in_valid = 0;
 
-        repeat (8) @(negedge clk);
+        repeat (12) @(negedge clk);
 
         #2;
 

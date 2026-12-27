@@ -21,7 +21,7 @@ module accelerator_streaming_simd_top (
 
     output wire busy,
     output reg done,
-    output reg result_valid,
+    output wire result_valid,
     output wire error,
 
     output reg [127:0] accumulator_results,
@@ -53,6 +53,8 @@ module accelerator_streaming_simd_top (
     wire [31:0] pipeline_results;
 
     assign busy = job_active || core_busy || core_start;
+
+    assign result_valid = done;
 
     assign error = error_sticky || core_error;
 
@@ -131,13 +133,11 @@ module accelerator_streaming_simd_top (
             simd_results <= 0;
 
             done <= 0;
-            result_valid <= 0;
 
         end else begin
 
             core_start <= 0;
             done <= 0;
-            result_valid <= 0;
 
             if (!start)
                 start_armed <= 1;
@@ -199,7 +199,6 @@ module accelerator_streaming_simd_top (
                 job_active <= 0;
 
                 done <= 1;
-                result_valid <= 1;
 
             end
 

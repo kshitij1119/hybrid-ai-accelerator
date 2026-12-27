@@ -14,7 +14,7 @@ set output_dir "build/synthesis/axi"
 file mkdir $output_dir
 
 puts "=========================================="
-puts "FULL AXI ACCELERATOR SYNTHESIS"
+puts "FULL AXI ACCELERATOR SYNTHESIS (OOC)"
 puts "Target: Nexys A7-100T"
 puts "Part: xc7a100tcsg324-1"
 puts "=========================================="
@@ -24,9 +24,22 @@ read_verilog -sv $rtl_files
 synth_design \
     -top accelerator_axi_top \
     -part xc7a100tcsg324-1 \
-    -flatten_hierarchy full
+    -mode out_of_context \
+    -flatten_hierarchy rebuilt
 
+# Configuration bank voltage properties for Nexys A7-100T (3.3V Bank 0)
+set_property CFGBVS VCCO [current_design]
+set_property CONFIG_VOLTAGE 3.3 [current_design]
+
+# Primary 100 MHz clock constraint
 create_clock -name clk -period 10.000 [get_ports clk]
+
+# Virtual I/O timing constraints for standalone OOC IP timing verification
+set non_clk_inputs [remove_from_collection [all_inputs] [get_ports clk]]
+set_input_delay  -clock clk -max 2.000 $non_clk_inputs
+set_input_delay  -clock clk -min 0.500 $non_clk_inputs
+set_output_delay -clock clk -max 2.000 [all_outputs]
+set_output_delay -clock clk -min 0.500 [all_outputs]
 
 report_utilization \
     -file "$output_dir/axi_utilization.rpt"

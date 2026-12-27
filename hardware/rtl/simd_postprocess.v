@@ -106,6 +106,7 @@ module simd_postprocess_pipeline (
     // ========================================================
 
     reg valid_s1;
+    reg valid_s2a;
     reg valid_s2;
     reg valid_s3;
     reg valid_s4;
@@ -123,8 +124,12 @@ module simd_postprocess_pipeline (
     reg relu_s1 [0:3];
 
     // ========================================================
-    // STAGE 2: SIGNED MULTIPLICATION
+    // STAGE 2: SIGNED MULTIPLICATION (2-STAGE DSP MREG + PREG)
     // ========================================================
+
+    reg signed [63:0] product_mreg_s2 [0:3];
+    reg [5:0] shift_s2a [0:3];
+    reg relu_s2a [0:3];
 
     reg signed [63:0] product_s2 [0:3];
 
@@ -204,6 +209,7 @@ module simd_postprocess_pipeline (
         if (rst) begin
 
             valid_s1 <= 0;
+            valid_s2a <= 0;
             valid_s2 <= 0;
             valid_s3 <= 0;
             valid_s4 <= 0;
@@ -219,6 +225,10 @@ module simd_postprocess_pipeline (
                 multiplier_s1[i] <= 0;
                 shift_s1[i] <= 0;
                 relu_s1[i] <= 0;
+
+                product_mreg_s2[i] <= 0;
+                shift_s2a[i] <= 0;
+                relu_s2a[i] <= 0;
 
                 product_s2[i] <= 0;
                 shift_s2[i] <= 0;
@@ -250,7 +260,8 @@ module simd_postprocess_pipeline (
             // ------------------------------------------------
 
             valid_s1 <= in_valid;
-            valid_s2 <= valid_s1;
+            valid_s2a <= valid_s1;
+            valid_s2 <= valid_s2a;
             valid_s3 <= valid_s2;
             valid_s4 <= valid_s3;
             valid_s5 <= valid_s4;
@@ -281,23 +292,28 @@ module simd_postprocess_pipeline (
             end
 
             // =================================================
-            // STAGE 2: SIGNED MULTIPLICATION
+            // STAGE 2A: SIGNED MULTIPLICATION (DSP MREG STAGE)
             // =================================================
 
-            if (valid_s1) begin
+            for (i = 0; i < 4; i = i + 1) begin
 
-                for (i = 0; i < 4; i = i + 1) begin
+                product_mreg_s2[i] <=
+                    $signed(biased_s1[i]) * $signed(multiplier_s1[i]);
 
-                    product_s2[i] <=
-                        $signed({{32{biased_s1[i][31]}},
-                                  biased_s1[i]}) *
-                        $signed({{32{multiplier_s1[i][31]}},
-                                  multiplier_s1[i]});
+                shift_s2a[i] <= shift_s1[i];
+                relu_s2a[i] <= relu_s1[i];
 
-                    shift_s2[i] <= shift_s1[i];
-                    relu_s2[i] <= relu_s1[i];
+            end
 
-                end
+            // =================================================
+            // STAGE 2B: MULTIPLY OUTPUT PIPELINE (DSP PREG STAGE)
+            // =================================================
+
+            for (i = 0; i < 4; i = i + 1) begin
+
+                product_s2[i] <= product_mreg_s2[i];
+                shift_s2[i] <= shift_s2a[i];
+                relu_s2[i] <= relu_s2a[i];
 
             end
 
