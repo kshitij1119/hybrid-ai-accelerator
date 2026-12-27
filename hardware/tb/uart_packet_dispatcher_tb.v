@@ -262,7 +262,7 @@ module uart_packet_dispatcher_tb;
         $display("CHECKS FAILED: %0d", checks_failed);
         $display("========================================");
 
-        if (checks_failed == 0 && checks_passed == 12) begin
+        if (checks_failed == 0 && checks_passed == 13) begin
             $display("RESULT: UART PACKET DISPATCHER VERIFIED");
         end
         else begin
