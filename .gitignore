@@ -1,36 +1,7 @@
-﻿# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
-# MNIST dataset
-data/
-
-# Trained model binaries
-model/
-models/
-
-# Simulation outputs
+build/
+*.jou
+*.backup.jou
 *.vcd
-*.fst
 *.vvp
-*.o
-*.exe
-hello_sim
-
-# Archives
-day9.zip
-
-# Editor and OS files
-.vscode/
-.DS_Store
-Thumbs.db
-
-# MNIST validation outputs
-logs/
-hardware/test_vectors/mnist_first_layer/activations_image_[1-9]*.hex
-hardware/test_vectors/mnist_first_layer/weights_image_[1-9]*.hex
-hardware/test_vectors/mnist_first_layer/biases_image_[1-9]*.hex
-hardware/test_vectors/mnist_first_layer/reference_image_[1-9]*.hex
-hardware/test_vectors/mnist_first_layer/metadata_image_[1-9]*.json
+*.log
+ai_accelerator_handoff.zip
